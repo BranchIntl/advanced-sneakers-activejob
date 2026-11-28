@@ -14,8 +14,9 @@ describe AdvancedSneakersActiveJob::Publisher do
     end
 
     let(:queue) { instance_double('Bunny::Queue', name: 'orders') }
-    let(:bind_channel) { instance_double('Bunny::Channel', topic: nil, queue_bind: nil, open?: true, close: nil) }
-    let(:connection) { instance_double('Bunny::Session', create_channel: bind_channel) }
+    let(:bind_channel) { instance_double('Bunny::Channel', topic: nil, queue_bind: nil) }
+    let(:bind_connection) { instance_double('Bunny::Session', create_channel: bind_channel, close: nil) }
+    let(:connection) { instance_double('Bunny::Session') }
 
     before do
       # super() chains into Mandatory#declare_republish_queue_binding, which binds
@@ -24,6 +25,9 @@ describe AdvancedSneakersActiveJob::Publisher do
       # exercised by the real-broker test below.
       allow_any_instance_of(BunnyPublisher::Mandatory).to receive(:declare_republish_queue_binding)
       allow(publisher).to receive(:connection).and_return(connection)
+      allow(connection).to receive(:instance_variable_get).with(:@opts).and_return(host: 'rabbit', vhost: 'jobs')
+      allow(Bunny).to receive(:new).and_return(bind_connection)
+      allow(bind_connection).to receive(:start).and_return(bind_connection)
     end
 
     it 'chains super (preserving the activejob bind) before adding the delivery bind' do
@@ -32,7 +36,16 @@ describe AdvancedSneakersActiveJob::Publisher do
       publisher.declare_republish_queue_binding(queue)
     end
 
-    it 'idempotently declares delay.delivery.x as a durable topic exchange on its own channel' do
+    it 'opens its own connection with the shared session settings and no recovery' do
+      publisher.declare_republish_queue_binding(queue)
+
+      expect(Bunny).to have_received(:new).with(
+        host: 'rabbit', vhost: 'jobs', automatically_recover: false, automatic_recovery: false,
+        session_error_handler: Thread.current
+      )
+    end
+
+    it 'idempotently declares delay.delivery.x as a durable topic exchange on its own connection' do
       publisher.declare_republish_queue_binding(queue)
 
       expect(bind_channel).to have_received(:topic).with(delivery_exchange_name, durable: true)
@@ -44,10 +57,10 @@ describe AdvancedSneakersActiveJob::Publisher do
       expect(bind_channel).to have_received(:queue_bind).with('orders', delivery_exchange_name, routing_key: '#.orders')
     end
 
-    it 'closes its own channel afterwards' do
+    it 'closes its own connection afterwards' do
       publisher.declare_republish_queue_binding(queue)
 
-      expect(bind_channel).to have_received(:close)
+      expect(bind_connection).to have_received(:close)
     end
 
     context 'when the delivery-exchange bind fails' do
@@ -56,8 +69,6 @@ describe AdvancedSneakersActiveJob::Publisher do
       before do
         allow(publisher).to receive(:logger).and_return(real_logger)
         allow(real_logger).to receive(:error)
-        # The broker closed the channel that issued the refused declare.
-        allow(bind_channel).to receive(:open?).and_return(false)
         allow(bind_channel).to receive(:topic).and_raise(
           Bunny::PreconditionFailed.new('PRECONDITION_FAILED - inequivalent arg', bind_channel, false)
         )
@@ -84,10 +95,10 @@ describe AdvancedSneakersActiveJob::Publisher do
       end
     end
 
-    it 'swallows and logs a failure to close its channel' do
+    it 'swallows and logs a failure to close its connection' do
       real_logger = instance_double(Logger, error: nil)
       allow(publisher).to receive(:logger).and_return(real_logger)
-      allow(bind_channel).to receive(:close).and_raise(Bunny::ConnectionClosedError.new(bind_channel))
+      allow(bind_connection).to receive(:close).and_raise(Bunny::ConnectionClosedError.new(bind_channel))
 
       expect { publisher.declare_republish_queue_binding(queue) }.not_to raise_error
       expect(real_logger).to have_received(:error)
@@ -215,6 +226,70 @@ describe AdvancedSneakersActiveJob::Publisher do
       expect(resets).to eq(0)
       expect(logger).to have_received(:error).once
       expect(rabbitmq_bindings(queue: 'ghost_orders', exchange: delivery_exchange_name)).to be_empty
+    end
+  end
+
+  describe 'refused delivery bind while another thread opens channels on the shared connection', :rabbitmq do
+    # Bunny's default continuation timeout is 15 s. A short one keeps a failure short.
+    let(:connection) { Bunny.new(ENV.fetch('RABBITMQ_URL'), continuation_timeout: 2_000).start }
+    let(:admin) { Bunny.new(ENV.fetch('RABBITMQ_URL')).start }
+    let(:logger) { Logger.new(IO::NULL) }
+    let(:queue_names) { Array.new(20) { |index| "ghost_#{index}" } }
+
+    let(:publisher) do
+      described_class.new(exchange: 'activejob', exchange_options: { type: 'direct', durable: true }, connection:)
+    end
+
+    before do
+      allow(publisher).to receive(:logger).and_return(logger)
+      allow(logger).to receive(:error).and_call_original
+      allow(AdvancedSneakersActiveJob.config).to receive(:handle_unrouted_messages).and_return(true)
+
+      # A fanout delay.delivery.x makes the broker refuse the bind's topic declare with 406.
+      admin.with_channel { |channel| channel.fanout(delivery_exchange_name, durable: true) }
+    end
+
+    after do
+      connection.close
+      admin.close
+    end
+
+    def republished_count
+      queue_names.count do |name|
+        admin.with_channel { |channel| channel.queue_declare(name, passive: true).message_count.positive? }
+      rescue Bunny::NotFound
+        false
+      end
+    end
+
+    it 'keeps the shared connection open' do
+      stop = false
+      opener_errors = []
+      opener = Thread.new do
+        until stop
+          connection.create_channel.close
+          sleep 0.001
+        end
+      rescue StandardError => e
+        opener_errors << e
+      end
+
+      publishing = Thread.new do
+        queue_names.each do |name|
+          publisher.publish('unrouted', routing_key: name)
+          sleep 0.05
+        end
+      end
+      publishing.join(20)
+      deadline = Time.now + 10
+      sleep 0.1 until republished_count == queue_names.size || Time.now > deadline
+      stop = true
+      opener.join(5)
+
+      expect(logger).to have_received(:error).at_least(:once)
+      expect(opener_errors).to be_empty
+      expect(connection).to be_open
+      expect(republished_count).to eq(queue_names.size)
     end
   end
 end
