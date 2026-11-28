@@ -95,8 +95,10 @@ describe 'Handler', :rabbitmq do
       describe 'retried job headers' do
         subject do
           super()
-          sleep 0.1
-          rabbitmq_messages('delayed:3').first.properties.headers
+          expect_delayed_queues(['delayed:3'])
+          message = nil
+          Timeout.timeout(5) { sleep 0.1 until (message = rabbitmq_messages('delayed:3').first) }
+          message.properties.headers
         end
 
         it 'have error details', :aggregate_failures do
