@@ -14,11 +14,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - [#19](https://github.com/BranchIntl/advanced-sneakers-activejob/pull/19) Drop support for Ruby 2.5, 2.6, 2.7, 3.0, 3.1, and 3.2
 - [#19](https://github.com/BranchIntl/advanced-sneakers-activejob/pull/19) Drop support for ActiveJob 6.0, 6.1, and 7.0
 - [#17](https://github.com/BranchIntl/advanced-sneakers-activejob/pull/17) Revert [#12](https://github.com/BranchIntl/advanced-sneakers-activejob/pull/12). `LeveledDelayedPublisher#publish` no longer creates the destination binding before a delayed publish, and the `leveled_ensure_binding_on_publish` config key is removed. Worker queues still get the `delay.delivery.x` binding at subscribe time ([#10](https://github.com/BranchIntl/advanced-sneakers-activejob/pull/10)).
+- [#15](https://github.com/BranchIntl/advanced-sneakers-activejob/pull/15) `AdvancedSneakersActiveJob::Configuration` no longer has class-level config readers and writers, for example `Configuration.log_level`. Use `AdvancedSneakersActiveJob.config` and `AdvancedSneakersActiveJob.configure`. They work as before.
 
 ### Fixed
 - [#17](https://github.com/BranchIntl/advanced-sneakers-activejob/pull/17) The `delay.delivery.x` bind in the mandatory republish flow runs on its own short-lived channel. A broker refusal of that bind no longer closes the shared publish channel and blocks every later publish in the process; it logs one error.
 - [#18](https://github.com/BranchIntl/advanced-sneakers-activejob/pull/18) `Handler` retries a message that came through `delay.delivery.x` with its destination routing key. Each leveled retry no longer makes the routing key longer until the publish fails, and a legacy retry is no longer dropped.
 - [#18](https://github.com/BranchIntl/advanced-sneakers-activejob/pull/18) `Handler` keeps the retry count in the `x-death-count` header. RabbitMQ 4.x ignores the `x-death` header that a client publishes, so retries on 4.x stayed at the first delay.
+- [#15](https://github.com/BranchIntl/advanced-sneakers-activejob/pull/15) The gem no longer uses `ActiveSupport::Configurable`. Rails 8.1 no longer prints its deprecation warning when the gem loads. Rails 8.2 removes `ActiveSupport::Configurable`.
 
 
 ## [0.8.0](https://github.com/BranchIntl/advanced-sneakers-activejob/compare/v0.7.0...v0.8.0) - 2026-07-20
