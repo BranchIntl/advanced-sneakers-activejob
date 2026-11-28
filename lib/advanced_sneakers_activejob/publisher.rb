@@ -26,11 +26,18 @@ module AdvancedSneakersActiveJob
     # destination binding contract, so an auto-created queue is immediately
     # reachable for leveled delayed delivery too.
     #
-    # Dedicated short-lived channel, never the publish channel: a broker refusal
-    # (403 access_refused, 406 precondition_failed) closes the channel that
-    # issued it. On the publish channel that close would make the republish
-    # raise ChannelAlreadyClosed, and with_errors_handling would rerun the whole
-    # setup forever while holding @mutex.
+    # Dedicated short-lived connection, never the publish connection: a broker
+    # refusal (403 access_refused, 404 not_found, 406 precondition_failed)
+    # closes the channel that issued it. On the publish channel that close would
+    # make the republish raise ChannelAlreadyClosed, and with_errors_handling
+    # would rerun the whole setup forever while holding @mutex. On any other
+    # channel of the shared session, Bunny's reader thread needs the session
+    # channel lock to handle the close, and Session#create_channel holds that
+    # lock while it waits for channel.open-ok. If another thread (a consumer, a
+    # publisher retry) opens a channel at that moment, both wait for the
+    # continuation timeout, Bunny's channel state no longer matches the
+    # broker's, and the broker closes the whole connection with 504
+    # channel_error.
     #
     # Failure posture (same as BEP-9889): the extra bind must never fail
     # the republish. Rescue any broker error, log at error level (naming the
@@ -47,12 +54,13 @@ module AdvancedSneakersActiveJob
     def bind_queue_to_delivery_exchange(queue)
       delivery_exchange_name = ::AdvancedSneakersActiveJob::LeveledDelayedPublisher::DELIVERY_EXCHANGE
 
-      bind_channel = connection.create_channel
+      bind_connection = start_bind_connection
       begin
+        bind_channel = bind_connection.create_channel
         bind_channel.topic(delivery_exchange_name, durable: true)
         bind_channel.queue_bind(queue.name, delivery_exchange_name, routing_key: "#.#{queue.name}")
       ensure
-        bind_channel.close if bind_channel.open?
+        bind_connection.close
       end
     rescue StandardError => e
       logger.error do
@@ -61,6 +69,19 @@ module AdvancedSneakersActiveJob
         "(#{e.class}: #{e.message}); queue remains reachable for immediate jobs but NOT for leveled " \
         'delayed jobs until the binding is created.'
       end
+    end
+
+    # Bunny has no public reader for the session settings; @opts holds the
+    # hosts, credentials, vhost and TLS settings of the shared session.
+    # One connection per unroutable publish is cheap because the republish flow
+    # is rare. Keep one dedicated connection if bursts of unroutable publishes
+    # make the handshakes matter.
+    def start_bind_connection
+      ::Bunny.new(
+        connection.instance_variable_get(:@opts).merge(
+          automatically_recover: false, automatic_recovery: false, session_error_handler: Thread.current
+        )
+      ).start
     end
 
     def log_message
