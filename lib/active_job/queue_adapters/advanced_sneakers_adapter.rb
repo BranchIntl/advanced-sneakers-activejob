@@ -19,7 +19,7 @@ module ActiveJob
 
       class << self
         def enqueue(job) #:nodoc:
-          AdvancedSneakersActiveJob.publisher.publish(*publish_params(job))
+          select_publisher(confirms: publisher_confirms?(job)).publish(*publish_params(job))
         end
 
         def enqueue_at(job, timestamp) #:nodoc:
@@ -29,15 +29,28 @@ module ActiveJob
             message, options = publish_params(job)
             options[:headers] = { 'delay' => delay.to_i } # do not use x- prefix because headers exchanges ignore such headers
 
-            select_delayed_publisher(delay: delay, job: job).publish(message, options)
+            select_delayed_publisher(delay: delay, job: job, confirms: publisher_confirms?(job)).publish(message, options)
           else
             enqueue(job)
           end
         end
 
+        # Resolves config.publisher_confirms (true, false or a callable that receives the job).
+        def publisher_confirms?(job)
+          setting = AdvancedSneakersActiveJob.config.publisher_confirms
+          setting = setting.call(job) if setting.respond_to?(:call)
+
+          setting ? true : false
+        end
+
+        def select_publisher(confirms: false)
+          confirms ? AdvancedSneakersActiveJob.confirming_publisher : AdvancedSneakersActiveJob.publisher
+        end
+
         # Honors config.delayed_delivery (symbol or callable returning :legacy / :leveled).
         # Unknown or non-symbolizable values fall back to :legacy with a warning.
-        def select_delayed_publisher(delay: nil, job: nil)
+        # With confirms: true it returns the confirming variant of the selected publisher.
+        def select_delayed_publisher(delay: nil, job: nil, confirms: false)
           strategy_value = AdvancedSneakersActiveJob.config.delayed_delivery
           strategy = strategy_value.respond_to?(:call) ? strategy_value.call : strategy_value
 
@@ -45,16 +58,20 @@ module ActiveJob
 
           case strategy
           when :leveled, 'leveled'
-            AdvancedSneakersActiveJob.leveled_delayed_publisher
+            confirms ? AdvancedSneakersActiveJob.confirming_leveled_delayed_publisher : AdvancedSneakersActiveJob.leveled_delayed_publisher
           when :legacy, 'legacy'
-            AdvancedSneakersActiveJob.delayed_publisher
+            legacy_delayed_publisher(confirms: confirms)
           else
             ::ActiveJob::Base.logger.warn { "AdvancedSneakersAdapter: unknown delayed_delivery #{strategy.inspect}, using :legacy" }
-            AdvancedSneakersActiveJob.delayed_publisher
+            legacy_delayed_publisher(confirms: confirms)
           end
         end
 
         private
+
+        def legacy_delayed_publisher(confirms:)
+          confirms ? AdvancedSneakersActiveJob.confirming_delayed_publisher : AdvancedSneakersActiveJob.delayed_publisher
+        end
 
         # Returns the original strategy unchanged unless `:leveled` was chosen
         # AND the delay exceeds the leveled publisher's max_delay; in that

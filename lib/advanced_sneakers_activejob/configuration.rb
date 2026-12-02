@@ -24,7 +24,13 @@ module AdvancedSneakersActiveJob
       delayed_delivery: :legacy,
       # Number of TTL levels in the leveled delayed delivery topology.
       delayed_delivery_levels: 20,
-      publish_connection: nil
+      publish_connection: nil,
+      # Wait for a RabbitMQ publisher confirm for each published job. Accepts true, false or a
+      # callable that receives the job and returns true or false.
+      publisher_confirms: false,
+      # How many times one message is published when its confirm fails. Then
+      # AdvancedSneakersActiveJob::PublishNotConfirmed is raised.
+      publisher_confirm_attempts: 3
     }.freeze
 
     attr_reader :config

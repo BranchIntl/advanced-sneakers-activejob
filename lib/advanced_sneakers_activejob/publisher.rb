@@ -3,6 +3,7 @@
 module AdvancedSneakersActiveJob
   class Publisher < ::AdvancedSneakersActiveJob::BunnyPublisher::Base
     include ::AdvancedSneakersActiveJob::BunnyPublisher::Mandatory
+    include ::AdvancedSneakersActiveJob::PublisherConfirms
 
     before_publish :log_message
 

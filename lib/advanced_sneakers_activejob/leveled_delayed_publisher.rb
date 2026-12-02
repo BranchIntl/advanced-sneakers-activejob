@@ -68,6 +68,8 @@ module AdvancedSneakersActiveJob
     # arg 'x-message-ttl'"; we fail fast with a clear message instead.
     MIN_RABBITMQ_VERSION = '3.10'
 
+    include ::AdvancedSneakersActiveJob::PublisherConfirms
+
     delegate :logger, to: :'::ActiveJob::Base'
 
     attr_reader :dlx_exchange_name, :levels, :max_delay

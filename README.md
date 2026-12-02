@@ -70,6 +70,50 @@ Take into accout that **this process is asynchronous**. It means that in case of
 
 Since v0.8.0 the same reachability holds for **delayed** jobs: any queue the gem's workers consume (bound at subscribe), or that this mandatory republish flow auto-creates (bound at creation), is reachable for both immediate and leveled delayed jobs. Anything that still arrives at the delivery exchange with no matching binding is parked in `delay.delivery.parking` instead of being dropped — see the next section.
 
+## Publishing during connection recovery
+
+The gem works with Bunny 2.24 and Bunny 3.x. Use Bunny 3.1.0 or later.
+
+Bunny 2.x recovers a connection in two steps. First it opens the connection. Then it reopens the channels one by one. Bunny 2.x does not mark the channels as closed during this time. A publish on a channel that Bunny has not reopened yet makes the broker close the connection with `CHANNEL_ERROR - expected 'channel.open'`. The messages in that window are lost with no error.
+
+Bunny 3.1.0 and later mark each channel as closed when they detect a connection failure. A publish on a channel that Bunny has not reopened yet raises `Bunny::ChannelAlreadyClosed`. The publisher then waits until Bunny reopens the same channel, and publishes again. The wait stops after the connection wait limit of the publisher. Then the publisher opens a new channel.
+
+This does not make publishing safe. A message that the publisher writes just before the connection fails can still be lost with no error. To find these losses, use [publisher confirms](#publisher-confirms).
+
+## Publisher confirms
+
+By default, `perform_later` returns when the publisher has written the message to the socket. If the connection fails at that moment, the message can be lost with no error. With [publisher confirms](https://www.rabbitmq.com/docs/confirms#publisher-confirms), the publisher waits until the broker confirms the message.
+
+Publisher confirms are off by default. Turn them on for all jobs:
+
+```ruby
+AdvancedSneakersActiveJob.configure do |config|
+  config.publisher_confirms = true
+end
+```
+
+Or turn them on for some jobs only. The callable receives the job and returns `true` or `false`:
+
+```ruby
+AdvancedSneakersActiveJob.configure do |config|
+  config.publisher_confirms = ->(job) { job.is_a?(PaymentJob) }
+end
+```
+
+The setting applies to immediate jobs, legacy delayed jobs and leveled delayed jobs. Jobs that the setting selects use separate publishers. Each of these publishers has its own channel in confirm mode. Other jobs use the usual publishers, with no change in behavior or cost.
+
+When a confirm fails, the publisher publishes the same message again. A confirm fails when the broker sends `basic.nack`, when the wait times out, or when the connection recovers before the confirm arrives. `config.publisher_confirm_attempts` sets the number of publishes for one message (default: 3). After the last failed attempt, `perform_later` raises `AdvancedSneakersActiveJob::PublishNotConfirmed`.
+
+`PublishNotConfirmed` is not an `ActiveJob::EnqueueError`. `perform_later` returns `false` for an `EnqueueError` and does not raise it. Callers seldom check that value, so the lost job would stay silent.
+
+Before you turn on publisher confirms, read these points:
+
+- **Publishing becomes at-least-once.** When the publisher cannot know if the broker received a message, it publishes the message again. A consumer can then get the same job two times. Make sure that your jobs are idempotent, or add a guard that skips a job that already ran (for example, keyed on `job_id` and `executions`).
+- **Each confirmed publish waits for one broker round trip.** The publisher holds its mutex during the wait, so the confirmed publishes of one process run one at a time.
+- **A wait can take up to the Bunny `continuation_timeout`** (15 seconds by default) when the connection fails during the wait.
+- **The background republish of an unrouted message** (see [Unrouted messages](#unrouted-messages)) also waits for a confirm. If its confirm fails after all attempts, the publisher logs an error. It cannot raise the error to the caller.
+- **Consumer-side retries** (`AdvancedSneakersActiveJob::Handler`) do not use publisher confirms.
+
 ## Leveled delayed delivery: parking unroutable messages
 
 Host setup for leveled delivery is exactly two steps: call `AdvancedSneakersActiveJob.leveled_delayed_publisher.declare_topology!(channel)` once at boot, and attach the alternate-exchange policy shown below. Worker-queue bindings need no manual wiring — consumers bind at subscribe, and queues auto-created by the mandatory republish flow are bound at creation.
@@ -228,6 +272,12 @@ AdvancedSneakersActiveJob.configure do |config|
 
   # Log level of "rake sneakers:active_job" output
   config.log_level = :info
+
+  # Wait for a broker confirm for each published job (true, false, or a callable that receives the job)
+  config.publisher_confirms = false
+
+  # Number of publishes for one message when its confirm fails. Then AdvancedSneakersActiveJob::PublishNotConfirmed is raised.
+  config.publisher_confirm_attempts = 3
 end
 ```
 

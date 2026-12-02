@@ -5,6 +5,7 @@ module AdvancedSneakersActiveJob
   # When TTL is reached, messages go to another exchange (see dlx_exchange_name param).
   class DelayedPublisher < ::AdvancedSneakersActiveJob::BunnyPublisher::Base
     include ::AdvancedSneakersActiveJob::BunnyPublisher::Mandatory
+    include ::AdvancedSneakersActiveJob::PublisherConfirms
 
     delegate :logger, to: :'::ActiveJob::Base'
 

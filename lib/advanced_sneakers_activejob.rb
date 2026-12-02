@@ -15,6 +15,7 @@ require 'advanced_sneakers_activejob/exponential_backoff'
 require 'advanced_sneakers_activejob/handler'
 require 'advanced_sneakers_activejob/configuration'
 require 'advanced_sneakers_activejob/errors'
+require 'advanced_sneakers_activejob/publisher_confirms'
 require 'advanced_sneakers_activejob/publisher'
 require 'advanced_sneakers_activejob/delayed_publisher'
 require 'advanced_sneakers_activejob/leveled_delayed_publisher'
@@ -34,6 +35,12 @@ end
 
 # Advanced Sneakers adapter for ActiveJob
 module AdvancedSneakersActiveJob
+  # Publishers that .shutdown closes.
+  MEMOIZED_PUBLISHERS = %i[
+    publisher delayed_publisher leveled_delayed_publisher
+    confirming_publisher confirming_delayed_publisher confirming_leveled_delayed_publisher
+  ].freeze
+
   class << self
     def config
       @config ||= Configuration.new
@@ -73,15 +80,35 @@ module AdvancedSneakersActiveJob
       )
     end
 
+    # The confirming publishers have their own channels in confirm mode. The adapter uses them
+    # for the jobs that config.publisher_confirms selects. Other jobs keep the publishers above.
+    def confirming_publisher
+      @confirming_publisher ||= AdvancedSneakersActiveJob::Publisher.new(
+        publisher_confirms: true,
+        **config.publisher_config
+      )
+    end
+
+    def confirming_delayed_publisher
+      @confirming_delayed_publisher ||= AdvancedSneakersActiveJob::DelayedPublisher.new(
+        publisher_confirms: true,
+        **config.publisher_config
+      )
+    end
+
+    def confirming_leveled_delayed_publisher
+      @confirming_leveled_delayed_publisher ||= AdvancedSneakersActiveJob::LeveledDelayedPublisher.new(
+        exchange: config.sneakers[:exchange],
+        publisher_confirms: true,
+        **config.publisher_config
+      )
+    end
+
     def shutdown
-      close_publisher(@publisher)
-      @publisher = nil
-
-      close_publisher(@delayed_publisher)
-      @delayed_publisher = nil
-
-      close_publisher(@leveled_delayed_publisher)
-      @leveled_delayed_publisher = nil
+      MEMOIZED_PUBLISHERS.each do |name|
+        close_publisher(instance_variable_get(:"@#{name}"))
+        instance_variable_set(:"@#{name}", nil)
+      end
     end
 
     # Based on ActiveSupport::Inflector#parameterize
