@@ -39,6 +39,24 @@ module RabbitmqHelpers
       client.list_bindings_between_queue_and_exchange(vhost, queue, exchange)
     end
 
+    # A user with full permissions on the test vhost. Connections of this user can be closed at once
+    # through the HTTP API; connections listed by name appear there only after the next stats emission.
+    def create_user(name, password:)
+      client.update_user(name, password: password, tags: '')
+      client.update_permissions_of(vhost, name, configure: '.*', write: '.*', read: '.*')
+    end
+
+    def delete_user(name)
+      client.delete_user(name)
+    rescue Faraday::ResourceNotFound
+      # it is normal
+    end
+
+    # Closes every connection of this user, like a broker restart or a network failure would.
+    def close_user_connections(name)
+      client.connection.delete("connections/username/#{URI.encode_www_form_component(name)}")
+    end
+
     private
 
     def create_vhost
@@ -58,7 +76,7 @@ module RabbitmqHelpers
     end
   end
 
-  delegate :reset_vhost, :queues, :messages, :bindings, to: :'RabbitmqHelpers.http_api', prefix: :rabbitmq
+  delegate :reset_vhost, :queues, :messages, :bindings, :create_user, :delete_user, :close_user_connections, to: :'RabbitmqHelpers.http_api', prefix: :rabbitmq
 end
 
 RSpec.configure do |config|

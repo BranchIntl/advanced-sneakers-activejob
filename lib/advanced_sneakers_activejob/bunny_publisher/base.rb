@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 # Vendored from bunny-publisher 0.2.0, Copyright (c) 2020 Rustam Sharshenov, MIT licence
-# (see LICENSE.txt in this directory). Changed: the module namespace.
+# (see LICENSE.txt in this directory). Changed: the module namespace, and #with_errors_handling
+# waits for Bunny to reopen a channel that a connection recovery closed (#wait_until_channel_recovered).
 
 module AdvancedSneakersActiveJob
   module BunnyPublisher
@@ -133,6 +134,8 @@ module AdvancedSneakersActiveJob
       def with_errors_handling
         yield
       rescue Bunny::ChannelAlreadyClosed
+        retry if wait_until_channel_recovered
+
         reset_exchange!
         retry
       rescue *RETRIABLE_ERRORS => e
@@ -140,6 +143,33 @@ module AdvancedSneakersActiveJob
 
         logger.warn { e.inspect }
         retry
+      end
+
+      # Bunny 3.1 and later mark every channel of a connection as closed when they detect a
+      # connection failure, and reopen the channels that are still registered with the session
+      # during the recovery. Wait for that, and do not open a new channel: Bunny keeps the old
+      # channel registered and reopens it on each later recovery, so each recovery during a
+      # publish would add one channel to the connection.
+      #
+      # Returns false, and the caller opens a new channel as before, when:
+      # - the broker closed the channel (Bunny unregisters it and does not reopen it),
+      # - the connection does not recover (also for subclasses that fail fast with
+      #   connection_can_recover? = false),
+      # - the recovery ends and the channel is still closed, or
+      # - the wait passes the same limit as #wait_until_connection_ready.
+      # Bunny 2.x does not mark channels as closed during a recovery, so with Bunny 2.x only the
+      # first case occurs.
+      def wait_until_channel_recovered
+        return false if channel.nil? || !connection_can_recover?
+        return false if !connection.find_channel(channel.id).equal?(channel)
+
+        Timeout.timeout(recovery_timeout * 2) do
+          sleep 0.01 while channel.closed? && connection.recovering_from_network_failure?
+        end
+
+        !channel.closed?
+      rescue Timeout::Error
+        false
       end
     end
   end
