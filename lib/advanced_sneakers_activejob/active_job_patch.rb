@@ -9,6 +9,10 @@ module AdvancedSneakersActiveJob
       attr_accessor :delivery_info, :headers, :publish_options
 
       class_attribute :publish_options, instance_accessor: false
+
+      # Publisher confirms for this job class: true, false, or a callable that receives the job.
+      # nil (the default) uses AdvancedSneakersActiveJob.config.publisher_confirms.
+      class_attribute :publisher_confirms, instance_accessor: false, instance_predicate: false, default: nil
     end
 
     module ClassMethods

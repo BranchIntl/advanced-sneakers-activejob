@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 # Vendored from bunny-publisher 0.2.0, Copyright (c) 2020 Rustam Sharshenov, MIT licence
-# (see LICENSE.txt in this directory). Changed: the module namespace, and #with_errors_handling
-# waits for Bunny to reopen a channel that a connection recovery closed (#wait_until_channel_recovered).
+# (see LICENSE.txt in this directory). Changed: the module namespace, #with_errors_handling
+# waits for Bunny to reopen a channel that a connection recovery closed (#wait_until_channel_recovered),
+# and the publish lock is a Monitor, so that PublisherConfirms#publish_batch can call #publish while it
+# holds the lock.
 
 module AdvancedSneakersActiveJob
   module BunnyPublisher
@@ -22,7 +24,7 @@ module AdvancedSneakersActiveJob
       attr_reader :connection, :channel, :exchange
 
       def initialize(publish_connection: nil, connection: nil, exchange: nil, exchange_options: {}, **options)
-        @mutex = Mutex.new
+        @mutex = Monitor.new # reentrant: PublisherConfirms#publish_batch calls #publish inside it
 
         @exchange_name = exchange
         @exchange_options = exchange_options

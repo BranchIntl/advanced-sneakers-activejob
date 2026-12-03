@@ -103,4 +103,31 @@ describe 'Publisher confirms', :rabbitmq do
       expect(payloads).to contain_exactly(include('"confirm me"'), include('do not confirm me'))
     end
   end
+
+  context 'when perform_all_later enqueues a batch of a job class that opts in' do
+    subject do
+      in_app_process(adapter: :advanced_sneakers) do
+        CustomQueueJob.publisher_confirms = true
+        jobs = Array.new(5) { |index| CustomQueueJob.new("batch job #{index}") }
+
+        ActiveJob.perform_all_later(jobs)
+
+        Rails.logger.info(
+          "batch: enqueued=#{jobs.count(&:successfully_enqueued?)} " \
+          "confirm modes: publisher=#{AdvancedSneakersActiveJob.instance_variable_get(:@publisher).inspect} " \
+          "confirming_publisher=#{AdvancedSneakersActiveJob.confirming_publisher.channel.using_publisher_confirmations?.inspect}"
+        )
+      end
+    end
+
+    it 'publishes every job through the confirming publisher and marks them as enqueued' do
+      subject
+
+      expect_logs name: 'rails', to_include: 'batch: enqueued=5 confirm modes: publisher=nil confirming_publisher=true'
+      payloads = rabbitmq_messages('custom', count: 5).map { |message| message['payload'] }
+      expect(payloads.size).to eq(5)
+      expect(payloads).to all(include('batch job'))
+      expect_logs name: 'rails', to_exclude: 'did not confirm'
+    end
+  end
 end
