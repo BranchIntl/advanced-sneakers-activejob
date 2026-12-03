@@ -3,8 +3,8 @@
 # Vendored from bunny-publisher 0.2.0, Copyright (c) 2020 Rustam Sharshenov, MIT licence
 # (see LICENSE.txt in this directory). Changed: the module namespace, #with_errors_handling
 # waits for Bunny to reopen a channel that a connection recovery closed (#wait_until_channel_recovered),
-# and the publish lock is a Monitor, so that PublisherConfirms#publish_batch can call #publish while it
-# holds the lock.
+# the publish lock is a Monitor, so that PublisherConfirms#publish_batch can call #publish while it
+# holds the lock, and publish_connection can be a callable that builds the publisher's own connection.
 
 module AdvancedSneakersActiveJob
   module BunnyPublisher
@@ -34,7 +34,12 @@ module AdvancedSneakersActiveJob
         # But using of same connection for publishing & consumers could cause problems.
         # https://www.cloudamqp.com/blog/2017-12-29-part1-rabbitmq-best-practice.html#separate-connections-for-publisher-and-consumer
         # Therefore, publish_connection allows to explicitly make publishers use different connection
-        @connection = publish_connection || connection
+        if publish_connection.respond_to?(:call)
+          # Called on the first publish, so each publisher gets its own connection.
+          @publish_connection_builder = publish_connection
+        else
+          @connection = publish_connection || connection
+        end
       end
 
       def publish(message, message_options = {})
@@ -124,6 +129,8 @@ module AdvancedSneakersActiveJob
       end
 
       def build_connection
+        return @publish_connection_builder.call if @publish_connection_builder
+
         Bunny.new(@options[:amqp] || ENV['RABBITMQ_URL'], @options)
       end
 
