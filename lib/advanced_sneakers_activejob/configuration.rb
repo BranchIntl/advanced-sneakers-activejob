@@ -61,8 +61,17 @@ module AdvancedSneakersActiveJob
       config.sneakers = custom
     end
 
+    # publish_connection:
+    #   nil            - publishers use the consumers' connection.
+    #   Bunny::Session - all publishers share it.
+    #   Hash           - Bunny settings. Each publisher builds its own connection from them, so no
+    #                    two publishers start the same connection at the same time.
     def publisher_config
-      sneakers.merge(publish_connection: publish_connection)
+      return sneakers.merge(publish_connection: publish_connection) unless publish_connection.is_a?(Hash)
+
+      # Only the settings configure the connection. Other Sneakers keys (vhost, heartbeat) would
+      # override them in Bunny.new.
+      sneakers.slice(:exchange, :exchange_options).merge(publish_connection.symbolize_keys)
     end
   end
 end
