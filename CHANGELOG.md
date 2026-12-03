@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased](https://github.com/BranchIntl/advanced-sneakers-activejob/compare/v0.8.0...HEAD)
 
 ### Changed
+- The gem no longer depends on `bunny-publisher`. It has a copy of `BunnyPublisher::Base`, `::Mandatory`, `::Callbacks` and the errors of `bunny-publisher` 0.2.0 (MIT licence, kept in `lib/advanced_sneakers_activejob/bunny_publisher/LICENSE.txt`) as `AdvancedSneakersActiveJob::BunnyPublisher`. `bunny-publisher` 0.2.0 is the last release and requires `bunny ~> 2.17`. A subclass of `::BunnyPublisher::Base` in an application must change to `::AdvancedSneakersActiveJob::BunnyPublisher::Base`.
+- The gem depends on `bunny >= 2.24, < 4` directly. An application can use Bunny 2.24 or 3.x. With Bunny 3.1.0 or later, a publish during a connection recovery no longer goes out on a channel that the broker has not reopened.
 - [#19](https://github.com/BranchIntl/advanced-sneakers-activejob/pull/19) Bump minimum Ruby version from 2.5 to 3.3
 - [#19](https://github.com/BranchIntl/advanced-sneakers-activejob/pull/19) Bump minimum ActiveJob version from 6.0 to 7.1
 

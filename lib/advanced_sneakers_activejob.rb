@@ -2,7 +2,7 @@
 
 require 'active_support'
 require 'active_support/core_ext'
-require 'bunny_publisher'
+require 'advanced_sneakers_activejob/bunny_publisher'
 
 require 'sneakers'
 require 'advanced_sneakers_activejob/workers_registry'

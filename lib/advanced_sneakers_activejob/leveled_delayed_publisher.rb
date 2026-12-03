@@ -42,7 +42,7 @@ module AdvancedSneakersActiveJob
   #     Bunny::ConnectionClosedError, Bunny::NetworkFailure,
   #     Bunny::ConnectionLevelException, Timeout::Error).
   #   * Per-publish callbacks (run_callbacks(:publish)).
-  class LeveledDelayedPublisher < ::BunnyPublisher::Base
+  class LeveledDelayedPublisher < ::AdvancedSneakersActiveJob::BunnyPublisher::Base
     DEFAULT_LEVELS = 20
 
     # Maximum supported levels. AMQP topic exchange routing keys have a

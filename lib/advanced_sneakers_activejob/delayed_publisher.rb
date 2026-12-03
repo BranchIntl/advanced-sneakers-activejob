@@ -3,8 +3,8 @@
 module AdvancedSneakersActiveJob
   # This publisher relies on TTL to keep messages in a queue.
   # When TTL is reached, messages go to another exchange (see dlx_exchange_name param).
-  class DelayedPublisher < ::BunnyPublisher::Base
-    include ::BunnyPublisher::Mandatory
+  class DelayedPublisher < ::AdvancedSneakersActiveJob::BunnyPublisher::Base
+    include ::AdvancedSneakersActiveJob::BunnyPublisher::Mandatory
 
     delegate :logger, to: :'::ActiveJob::Base'
 
