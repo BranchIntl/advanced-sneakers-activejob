@@ -23,7 +23,7 @@ describe AdvancedSneakersActiveJob::Publisher do
       # the queue to the publish exchange (activejob). Stub the super call so the
       # unit test isolates OUR added delivery-exchange bind; the activejob bind is
       # exercised by the real-broker test below.
-      allow_any_instance_of(BunnyPublisher::Mandatory).to receive(:declare_republish_queue_binding)
+      allow_any_instance_of(AdvancedSneakersActiveJob::BunnyPublisher::Mandatory).to receive(:declare_republish_queue_binding)
       allow(publisher).to receive(:connection).and_return(connection)
       allow(connection).to receive(:instance_variable_get).with(:@opts).and_return(host: 'rabbit', vhost: 'jobs')
       allow(Bunny).to receive(:new).and_return(bind_connection)
@@ -31,7 +31,7 @@ describe AdvancedSneakersActiveJob::Publisher do
     end
 
     it 'chains super (preserving the activejob bind) before adding the delivery bind' do
-      expect_any_instance_of(BunnyPublisher::Mandatory).to receive(:declare_republish_queue_binding).with(queue)
+      expect_any_instance_of(AdvancedSneakersActiveJob::BunnyPublisher::Mandatory).to receive(:declare_republish_queue_binding).with(queue)
 
       publisher.declare_republish_queue_binding(queue)
     end
@@ -89,7 +89,7 @@ describe AdvancedSneakersActiveJob::Publisher do
       end
 
       it 'still performed the activejob bind via super' do
-        expect_any_instance_of(BunnyPublisher::Mandatory).to receive(:declare_republish_queue_binding).with(queue)
+        expect_any_instance_of(AdvancedSneakersActiveJob::BunnyPublisher::Mandatory).to receive(:declare_republish_queue_binding).with(queue)
 
         publisher.declare_republish_queue_binding(queue)
       end

@@ -2,6 +2,8 @@ AllCops:
   NewCops: enable
   Exclude:
     - gemfiles/**/*
+    # A copy of bunny-publisher 0.2.0. Keep it close to the original.
+    - lib/advanced_sneakers_activejob/bunny_publisher/**/*
 
 Layout/LineLength:
   Max: 140

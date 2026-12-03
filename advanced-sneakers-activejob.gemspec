@@ -28,7 +28,7 @@ Gem::Specification.new do |spec|
   spec.require_paths = ['lib']
 
   spec.add_dependency 'activejob', '>= 7.1'
-  spec.add_dependency 'bunny-publisher', '~> 0.2.0'
+  spec.add_dependency 'bunny', '>= 2.24', '< 4'
   spec.add_dependency 'kicks', '~> 3.0'
 
   spec.add_development_dependency 'appraisal', '~> 2.5.0'

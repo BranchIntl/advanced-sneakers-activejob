@@ -42,7 +42,7 @@ module AdvancedSneakersActiveJob
   #     Bunny::ConnectionClosedError, Bunny::NetworkFailure,
   #     Bunny::ConnectionLevelException, Timeout::Error).
   #   * Per-publish callbacks (run_callbacks(:publish)).
-  class LeveledDelayedPublisher < ::BunnyPublisher::Base
+  class LeveledDelayedPublisher < ::AdvancedSneakersActiveJob::BunnyPublisher::Base
     DEFAULT_LEVELS = 20
 
     # Maximum supported levels. AMQP topic exchange routing keys have a
@@ -67,6 +67,8 @@ module AdvancedSneakersActiveJob
     # brokers the declare fails with a cryptic "PRECONDITION_FAILED - invalid
     # arg 'x-message-ttl'"; we fail fast with a clear message instead.
     MIN_RABBITMQ_VERSION = '3.10'
+
+    include ::AdvancedSneakersActiveJob::PublisherConfirms
 
     delegate :logger, to: :'::ActiveJob::Base'
 

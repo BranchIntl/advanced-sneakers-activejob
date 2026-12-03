@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
 module AdvancedSneakersActiveJob
-  class Publisher < ::BunnyPublisher::Base
-    include ::BunnyPublisher::Mandatory
+  class Publisher < ::AdvancedSneakersActiveJob::BunnyPublisher::Base
+    include ::AdvancedSneakersActiveJob::BunnyPublisher::Mandatory
+    include ::AdvancedSneakersActiveJob::PublisherConfirms
 
     before_publish :log_message
 
