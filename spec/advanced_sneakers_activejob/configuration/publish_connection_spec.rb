@@ -45,4 +45,19 @@ describe AdvancedSneakersActiveJob::Configuration, '.publisher_config' do
       expect(AdvancedSneakersActiveJob.config.publisher_config).to include(exchange: 'jobs')
     end
   end
+
+  context 'when publish_connection is a callable',
+          with_config: {
+            sneakers: { connection: consumer_connection },
+            publish_connection: -> { Bunny.new('amqp://guest:guest@publishers.example/publishers') }
+          } do
+    it 'gives each publisher its own connection from the callable, on its first publish' do
+      expect(publishers.map(&:connection)).to all(be_nil)
+
+      connections = publishers.map { |publisher| publisher.send(:build_connection) }
+
+      expect(connections.uniq(&:object_id).size).to eq(2)
+      expect(connections.map(&:host)).to all(eq('publishers.example'))
+    end
+  end
 end
