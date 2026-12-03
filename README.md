@@ -285,8 +285,13 @@ AdvancedSneakersActiveJob.configure do |config|
   # Define custom delay for retries, but remember - each unique delay leads to new queue on RabbitMQ side
   config.retry_delay_proc = ->(count) { AdvancedSneakersActiveJob::EXPONENTIAL_BACKOFF[count] }
 
-  # Connection for publisher (fallbacks to connection of consumers)
-  config.publish_connection = Bunny.new('CUSTOM_URL', with: { other: 'options' })
+  # Connection for publishers:
+  #   nil (default)  - publishers use the connection of consumers.
+  #   Bunny::Session - all publishers share this connection.
+  #   Hash           - Bunny settings. Each publisher opens its own connection from these settings on
+  #                    its first publish. Up to six publishers exist, so a process can open up to six
+  #                    publish connections. Without :amqp, ENV['RABBITMQ_URL'] fills the missing settings.
+  config.publish_connection = { amqp: 'CUSTOM_URL', other: 'options' }
 
   # Log level of "rake sneakers:active_job" output
   config.log_level = :info
