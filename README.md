@@ -291,6 +291,9 @@ AdvancedSneakersActiveJob.configure do |config|
   #   Hash           - Bunny settings. Each publisher opens its own connection from these settings on
   #                    its first publish. Up to six publishers exist, so a process can open up to six
   #                    publish connections. Without :amqp, ENV['RABBITMQ_URL'] fills the missing settings.
+  #   callable       - returns a new Bunny::Session. Each publisher calls it once, on its first publish,
+  #                    to build its own connection. Use it to set up each connection, for example with
+  #                    recovery callbacks.
   config.publish_connection = { amqp: 'CUSTOM_URL', other: 'options' }
 
   # Log level of "rake sneakers:active_job" output
