@@ -53,9 +53,13 @@ module AdvancedSneakersActiveJob
       log_bind_failure(delivery_exchange, e)
     end
 
-    # Dedicated short-lived channel: broker-side declare/bind failures
+    # Dedicated channel: broker-side declare/bind failures
     # (403 access_refused, 406 precondition_failed) close the channel that
     # issued them, which must never be the consumer's.
+    #
+    # The channel stays open after a successful bind. Bunny 3 records topology on the
+    # connection and replays it on the channel that declared it when the connection
+    # recovers. On a closed channel, each replay fails with ChannelAlreadyClosed.
     def declare_and_bind(delivery_exchange)
       bind_channel = channel.connection.create_channel
       # Idempotent declare first: binding to a missing exchange 404s on
@@ -68,8 +72,9 @@ module AdvancedSneakersActiveJob
       [*(opts[:routing_key] || name), name].uniq.each do |key|
         bind_channel.queue_bind(name, delivery_exchange, routing_key: "#.#{key}")
       end
-    ensure
+    rescue StandardError
       bind_channel.close if bind_channel&.open?
+      raise
     end
 
     def log_bind_failure(delivery_exchange, error)
