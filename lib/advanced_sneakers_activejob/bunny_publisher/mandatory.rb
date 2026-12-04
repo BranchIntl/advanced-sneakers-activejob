@@ -151,6 +151,14 @@ module AdvancedSneakersActiveJob
         end
 
         channel.deregister_queue(queue) # we are not going to work with this queue in this channel
+        forget_recorded_queue(queue)
+      end
+
+      # Bunny 3 also records the queue and its bindings on the connection. A connection
+      # recovery then declares the queue again, after the broker or a cleanup job deleted it.
+      # Bunny 2 has no such record on the connection.
+      def forget_recorded_queue(queue)
+        connection.delete_recorded_queue_named(queue.name) if connection.respond_to?(:delete_recorded_queue_named)
       end
 
       def wait_for_unrouted_messages_processing(timeout:)

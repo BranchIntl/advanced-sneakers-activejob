@@ -56,20 +56,43 @@ module AdvancedSneakersActiveJob
     # Dedicated short-lived channel: broker-side declare/bind failures
     # (403 access_refused, 406 precondition_failed) close the channel that
     # issued them, which must never be the consumer's.
+    #
+    # Bunny 3 records topology on the connection, not on the channel, and replays it on the
+    # recorded channel after a connection recovery. This channel is closed by then, so each
+    # replay fails with ChannelAlreadyClosed. The exchange and the binding are durable, so
+    # nothing needs to recover them.
     def declare_and_bind(delivery_exchange)
       bind_channel = channel.connection.create_channel
       # Idempotent declare first: binding to a missing exchange 404s on
       # hosts that never declared the topology.
-      bind_channel.topic(delivery_exchange, durable: true)
+      declare_delivery_exchange(bind_channel, delivery_exchange)
 
       # Matured messages carry routing key "<bits>.<original key>", so mirror
       # every immediate-path binding key (kicks binds routing_key || name),
       # plus the queue name — the default for fresh delayed publishes.
       [*(opts[:routing_key] || name), name].uniq.each do |key|
-        bind_channel.queue_bind(name, delivery_exchange, routing_key: "#.#{key}")
+        bind_to_delivery_exchange(bind_channel, delivery_exchange, routing_key: "#.#{key}")
       end
     ensure
       bind_channel.close if bind_channel&.open?
+    end
+
+    # Bunny 2 has no *_without_recording_topology methods. It keeps the recorded topology on
+    # the channel and drops it when the channel closes.
+    def declare_delivery_exchange(bind_channel, delivery_exchange)
+      if bind_channel.respond_to?(:exchange_declare_without_recording_topology)
+        bind_channel.exchange_declare_without_recording_topology(delivery_exchange, 'topic', durable: true)
+      else
+        bind_channel.topic(delivery_exchange, durable: true)
+      end
+    end
+
+    def bind_to_delivery_exchange(bind_channel, delivery_exchange, routing_key:)
+      if bind_channel.respond_to?(:queue_bind_without_recording_topology)
+        bind_channel.queue_bind_without_recording_topology(name, delivery_exchange, routing_key: routing_key)
+      else
+        bind_channel.queue_bind(name, delivery_exchange, routing_key: routing_key)
+      end
     end
 
     def log_bind_failure(delivery_exchange, error)
