@@ -85,5 +85,19 @@ describe AdvancedSneakersActiveJob::BunnyPublisher::Base do
       expect { publisher.publish('message', routing_key: 'q') }.to raise_error(Timeout::Error)
       expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < limit * 1.5
     end
+
+    it 'counts the wait for the lock in the limit of each publish call' do
+      allow(publisher).to receive(:connection_open?).and_return(false)
+
+      durations = Array.new(3) do
+        Thread.new do
+          started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          expect { publisher.publish('message', routing_key: 'q') }.to raise_error(Timeout::Error)
+          Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+        end
+      end.map(&:value)
+
+      expect(durations.max).to be < limit * 1.5
+    end
   end
 end

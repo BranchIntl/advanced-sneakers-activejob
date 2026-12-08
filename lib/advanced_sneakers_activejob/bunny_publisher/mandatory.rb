@@ -3,7 +3,7 @@
 # Vendored from bunny-publisher 0.2.0, Copyright (c) 2020 Rustam Sharshenov, MIT licence
 # (see LICENSE.txt in this directory). Changed: the module namespace, and at exit the publisher waits for every
 # returned message that the broker sent before the exit (#wait_for_unrouted_messages_processing), but does not
-# wait for a reply from a blocked broker.
+# wait for a reply from a blocked broker, and logs that messages may be lost.
 
 module AdvancedSneakersActiveJob
   module BunnyPublisher
@@ -157,12 +157,15 @@ module AdvancedSneakersActiveJob
       def wait_for_unrouted_messages_processing(timeout:)
         return if channel.nil?
 
+        # RabbitMQ blocks a connection only after it publishes during a resource alarm, and then does
+        # not read from it. The messages of that publish are lost when the process exits.
+        return warn_unrouted_messages_lost if connection.blocked?
+
         Timeout.timeout(timeout) do
           # The broker keeps frame order on a channel, so when this synchronous call returns,
           # Bunny has already passed every basic.return of an earlier publish to #on_message_return.
           # basic.qos has no effect on a channel that only publishes.
-          # A blocked broker does not read the connection and cannot reply, so do not wait for it.
-          @mutex.synchronize { channel.basic_qos(1) if channel.open? } unless connection.blocked?
+          @mutex.synchronize { channel.basic_qos(1) if channel.open? }
 
           # A returned message stays in the queue until its thread sets the flag, so one of the two
           # conditions holds until the message is published again.
@@ -173,7 +176,12 @@ module AdvancedSneakersActiveJob
           sleep 0.01 until unrouted_messages_processed?
         end
       rescue Timeout::Error, Bunny::Exception
-        logger.warn { 'Some unrouted messages are lost on process exit!' } unless unrouted_messages_processed?
+        # The broker can block the connection after the check above, while basic.qos waits.
+        warn_unrouted_messages_lost if connection.blocked? || !unrouted_messages_processed?
+      end
+
+      def warn_unrouted_messages_lost
+        logger.warn { 'Some unrouted messages are lost on process exit!' }
       end
 
       def unrouted_messages_processed?

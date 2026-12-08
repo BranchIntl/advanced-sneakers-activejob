@@ -5,7 +5,7 @@
 # waits for Bunny to reopen a channel that a connection recovery closed (#wait_until_channel_recovered),
 # the publish lock is a Monitor, so that PublisherConfirms#publish_batch can call #publish while it
 # holds the lock, publish_connection can be a callable that builds the publisher's own connection, and
-# one publish waits for a connection recovery at most once (#publish_deadline_passed?).
+# a publish call returns or raises in one time limit, which also covers the wait for the lock (#publish_time_left).
 
 module AdvancedSneakersActiveJob
   module BunnyPublisher
@@ -49,7 +49,11 @@ module AdvancedSneakersActiveJob
       end
 
       def publish(message, message_options = {})
-        @mutex.synchronize do
+        called_at = monotonic_now
+        enter_publish_lock(called_at)
+
+        begin
+          @called_at = called_at
           @message = message
           @message_options = message_options
 
@@ -60,7 +64,8 @@ module AdvancedSneakersActiveJob
             end
           end
         ensure
-          @message = @message_options = nil
+          @message = @message_options = @called_at = nil
+          @mutex.exit
         end
       end
 
@@ -91,6 +96,19 @@ module AdvancedSneakersActiveJob
         @exchange = build_exchange
       end
 
+      # A thread that waits for the lock while another publish waits for a recovery must not wait
+      # longer than its own limit. Before the first connection exists, the limit is not known.
+      # ponytail: polls the lock; a condition variable wakes waiters sooner if the poll shows in latency.
+      def enter_publish_lock(called_at)
+        until @mutex.try_enter
+          if connection && monotonic_now - called_at > recovery_timeout * 2
+            raise Timeout::Error, "Publisher lock not free in #{recovery_timeout * 2} seconds"
+          end
+
+          sleep 0.001
+        end
+      end
+
       # Opens the connection when Bunny does not: on the first publish, after a manual close, and
       # when Bunny stopped its recovery with a closed connection.
       def wait_until_connection_ready
@@ -100,15 +118,23 @@ module AdvancedSneakersActiveJob
 
           raise Timeout::Error, "RabbitMQ connection did not recover in #{recovery_timeout * 2} seconds" if publish_deadline_passed?
 
-          sleep 0.01
+          sleep [0.01, publish_time_left].min
         end
       end
 
-      # Every wait and retry of one publish shares this limit, so they cannot add up.
+      # Every wait and retry of one publish call shares this limit, so they cannot add up. The limit
+      # starts when #publish is called, before the wait for the lock.
+      def publish_time_left
+        @publish_deadline ||= (@called_at || monotonic_now) + (recovery_timeout * 2)
+        @publish_deadline - monotonic_now
+      end
+
       def publish_deadline_passed?
-        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        @publish_deadline ||= now + (recovery_timeout * 2)
-        now > @publish_deadline
+        publish_time_left <= 0
+      end
+
+      def monotonic_now
+        Process.clock_gettime(Process::CLOCK_MONOTONIC)
       end
 
       def should_start_connection?
@@ -170,7 +196,9 @@ module AdvancedSneakersActiveJob
 
           logger.warn { e.inspect }
           # Bunny::Session#start of #wait_until_connection_ready failed: pause as Bunny does between recovery attempts.
-          sleep connection.network_recovery_interval unless connection_open? || connection.recovering_from_network_failure?
+          unless connection_open? || connection.recovering_from_network_failure?
+            sleep [connection.network_recovery_interval, publish_time_left].min
+          end
           retry
         end
       end

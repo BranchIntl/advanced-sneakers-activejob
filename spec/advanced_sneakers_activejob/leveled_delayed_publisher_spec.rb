@@ -9,12 +9,12 @@ describe AdvancedSneakersActiveJob::LeveledDelayedPublisher do
   let(:publisher) do
     # Skip BunnyPublisher::Base#initialize so unit tests don't need a live broker.
     # We still need @mutex because the parent's #publish (which our override
-    # delegates to via super) wraps the publish flow in @mutex.synchronize.
+    # delegates to via super) locks it. It is a Monitor, as in Base#initialize.
     # @levels / @max_delay are normally set by our initialize from the gem
     # config; we set them directly here since we're bypassing initialize.
     publisher = described_class.allocate
     publisher.instance_variable_set(:@dlx_exchange_name, 'activejob')
-    publisher.instance_variable_set(:@mutex, Mutex.new)
+    publisher.instance_variable_set(:@mutex, Monitor.new)
     publisher.instance_variable_set(:@levels, levels)
     publisher.instance_variable_set(:@max_delay, max_delay)
     allow(publisher).to receive(:logger).and_return(Logger.new(IO::NULL))
