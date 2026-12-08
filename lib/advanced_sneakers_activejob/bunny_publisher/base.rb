@@ -4,7 +4,8 @@
 # (see LICENSE.txt in this directory). Changed: the module namespace, #with_errors_handling
 # waits for Bunny to reopen a channel that a connection recovery closed (#wait_until_channel_recovered),
 # the publish lock is a Monitor, so that PublisherConfirms#publish_batch can call #publish while it
-# holds the lock, and publish_connection can be a callable that builds the publisher's own connection.
+# holds the lock, publish_connection can be a callable that builds the publisher's own connection, and
+# one publish waits for a connection recovery at most once (#publish_deadline_passed?).
 
 module AdvancedSneakersActiveJob
   module BunnyPublisher
@@ -18,6 +19,11 @@ module AdvancedSneakersActiveJob
         Bunny::ConnectionClosedError,
         Bunny::NetworkFailure,
         Bunny::ConnectionLevelException,
+        # The broker refuses connection.open while its vhost starts, for example after a restart.
+        # When Bunny uses all its recovery attempts on this error, it closes the connection, and
+        # #wait_until_connection_ready opens it again.
+        Bunny::NotAllowedError,
+        Bunny::TCPConnectionFailed,
         Timeout::Error # can be raised by Bunny::Channel#with_continuation_timeout
       ].freeze
 
@@ -73,8 +79,6 @@ module AdvancedSneakersActiveJob
       def ensure_connection!
         @connection ||= build_connection
 
-        connection.start if should_start_connection?
-
         wait_until_connection_ready
 
         @channel ||= connection.create_channel
@@ -87,19 +91,28 @@ module AdvancedSneakersActiveJob
         @exchange = build_exchange
       end
 
+      # Opens the connection when Bunny does not: on the first publish, after a manual close, and
+      # when Bunny stopped its recovery with a closed connection.
       def wait_until_connection_ready
-        Timeout.timeout(recovery_timeout * 2) do
-          loop do
-            return if connection_open? || !connection.automatically_recover?
+        loop do
+          connection.start if should_start_connection? && !connection.recovering_from_network_failure?
+          return if connection_open? || !connection.automatically_recover?
 
-            sleep 0.01
-          end
+          raise Timeout::Error, "RabbitMQ connection did not recover in #{recovery_timeout * 2} seconds" if publish_deadline_passed?
+
+          sleep 0.01
         end
-      rescue Timeout::Error
-        # Connection recovery takes too long, let the next interaction fail with error then.
+      end
+
+      # Every wait and retry of one publish shares this limit, so they cannot add up.
+      def publish_deadline_passed?
+        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        @publish_deadline ||= now + (recovery_timeout * 2)
+        now > @publish_deadline
       end
 
       def should_start_connection?
+        # :not_connected also follows a failed Bunny::Session#start, in a recovery too.
         connection.status == :not_connected || # Lazy connection initialization
           connection.closed?
       end
@@ -141,17 +154,25 @@ module AdvancedSneakersActiveJob
       end
 
       def with_errors_handling
-        yield
-      rescue Bunny::ChannelAlreadyClosed
-        retry if wait_until_channel_recovered
+        @publish_deadline = nil
 
-        reset_exchange!
-        retry
-      rescue *RETRIABLE_ERRORS => e
-        raise unless connection_can_recover?
+        begin
+          yield
+        rescue Bunny::ChannelAlreadyClosed
+          retry if wait_until_channel_recovered
 
-        logger.warn { e.inspect }
-        retry
+          reset_exchange!
+          retry
+        rescue *RETRIABLE_ERRORS => e
+          # Not #connection_can_recover?: when Bunny gives up its recovery, #wait_until_connection_ready
+          # opens the connection again.
+          raise if connection.nil? || !connection.automatically_recover? || publish_deadline_passed?
+
+          logger.warn { e.inspect }
+          # Bunny::Session#start of #wait_until_connection_ready failed: pause as Bunny does between recovery attempts.
+          sleep connection.network_recovery_interval unless connection_open? || connection.recovering_from_network_failure?
+          retry
+        end
       end
 
       # Bunny 3.1 and later mark every channel of a connection as closed when they detect a
@@ -165,20 +186,16 @@ module AdvancedSneakersActiveJob
       # - the connection does not recover (also for subclasses that fail fast with
       #   connection_can_recover? = false),
       # - the recovery ends and the channel is still closed, or
-      # - the wait passes the same limit as #wait_until_connection_ready.
+      # - the publish passes its limit (#publish_deadline_passed?).
       # Bunny 2.x does not mark channels as closed during a recovery, so with Bunny 2.x only the
       # first case occurs.
       def wait_until_channel_recovered
         return false if channel.nil? || !connection_can_recover?
         return false if !connection.find_channel(channel.id).equal?(channel)
 
-        Timeout.timeout(recovery_timeout * 2) do
-          sleep 0.01 while channel.closed? && connection.recovering_from_network_failure?
-        end
+        sleep 0.01 while channel.closed? && connection.recovering_from_network_failure? && !publish_deadline_passed?
 
         !channel.closed?
-      rescue Timeout::Error
-        false
       end
     end
   end

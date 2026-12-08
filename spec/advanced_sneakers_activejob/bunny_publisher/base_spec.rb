@@ -48,4 +48,42 @@ describe AdvancedSneakersActiveJob::BunnyPublisher::Base do
       expect(wait_until_channel_recovered).to be(false)
     end
   end
+
+  describe '#publish while the connection does not recover' do
+    let(:logger) { Logger.new(IO::NULL) }
+    let(:connection) do
+      instance_double(
+        Bunny::Session,
+        automatically_recover?: true,
+        should_retry_recovery?: true,
+        recovering_from_network_failure?: true,
+        status: :disconnected,
+        closed?: false,
+        network_recovery_interval: 0.01,
+        logger: logger
+      )
+    end
+    let(:channel) { instance_double(Bunny::Channel, id: 3, closed?: true) }
+    let(:exchange) { instance_double(Bunny::Exchange) }
+    let(:publisher) { described_class.new(connection: connection, exchange: 'x') }
+    let(:limit) { 0.4 }
+
+    before do
+      publisher.instance_variable_set(:@channel, channel)
+      publisher.instance_variable_set(:@exchange, exchange)
+      allow(connection).to receive(:find_channel).with(3).and_return(channel)
+      allow(connection).to receive(:create_channel).and_raise(RuntimeError, 'this connection is not open')
+      allow(exchange).to receive(:publish).and_raise(Bunny::ChannelAlreadyClosed.new('closed', channel))
+      allow(publisher).to receive(:recovery_timeout).and_return(limit / 2)
+      # The connection fails after the publisher checked it.
+      allow(publisher).to receive(:connection_open?).and_return(true, false)
+    end
+
+    it 'waits for the recovery once, and not again for each step of the publish' do
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+      expect { publisher.publish('message', routing_key: 'q') }.to raise_error(Timeout::Error)
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < limit * 1.5
+    end
+  end
 end
