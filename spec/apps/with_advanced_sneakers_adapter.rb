@@ -20,3 +20,13 @@ class App < Rails::Application
 end
 
 App.initialize!
+
+# The broker returns the first publish to a new delay. The publisher then creates the delay queue and
+# publishes the message again on another thread. The exit hook waits for that thread only after it
+# has started, so a process that exits at once can lose the message. Call this before the process exits.
+def wait_for_queues(*names, timeout: 5)
+  connection = Bunny.new(ENV.fetch('RABBITMQ_URL'), logger: Logger.new(IO::NULL)).start
+  Timeout.timeout(timeout) { sleep 0.01 until names.all? { |name| connection.queue_exists?(name) } }
+ensure
+  connection&.close
+end

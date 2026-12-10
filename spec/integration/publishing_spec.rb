@@ -219,6 +219,7 @@ describe 'Publishing', :rabbitmq do
         in_app_process(adapter: :advanced_sneakers) do
           CustomQueueJob.set(wait: 5.minutes).perform_later('this will happen in 5 minutes')
           CustomQueueJob.set(wait: 10.minutes).perform_later('this will happen in 10 minutes')
+          wait_for_queues('delayed:300', 'delayed:600')
         end
       end
 
@@ -265,6 +266,7 @@ describe 'Publishing', :rabbitmq do
         in_app_process(adapter: :advanced_sneakers, env: { 'ACTIVE_JOB_QUEUE_NAME_PREFIX' => 'custom', 'ACTIVE_JOB_QUEUE_NAME_DELIMITER' => '~' }) do
           CustomQueueJob.set(wait: 5.minutes).perform_later('this will happen in 5 minutes')
           CustomQueueJob.set(wait: 10.minutes).perform_later('this will happen in 10 minutes')
+          wait_for_queues('custom~delayed:300', 'custom~delayed:600')
         end
       end
 
@@ -311,6 +313,7 @@ describe 'Publishing', :rabbitmq do
         in_app_process(adapter: :advanced_sneakers, env: { 'ACTIVE_JOB_QUEUE_NAME_PREFIX' => 'custom', 'ACTIVE_JOB_QUEUE_NAME_DELIMITER' => '~' }) do
           CustomQueueJob.set(wait: 5.minutes).perform_later('this will happen in 5 minutes')
           CustomQueueJob.set(wait: 10.minutes).perform_later('this will happen in 10 minutes')
+          wait_for_queues('custom~delayed:300', 'custom~delayed:600')
         end
       end
 
