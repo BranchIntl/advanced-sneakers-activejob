@@ -100,4 +100,64 @@ describe AdvancedSneakersActiveJob::BunnyPublisher::Base do
       expect(durations.max).to be < limit * 1.5
     end
   end
+
+  describe '#publish when the connection must be opened again' do
+    let(:limit) { 0.4 }
+    let(:publisher) { described_class.new(connection: session, exchange: '') }
+
+    def now
+      Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+
+    before do
+      allow(publisher).to receive(:recovery_timeout).and_return(limit / 2)
+    end
+
+    context 'when the broker accepts TCP connections and does not answer the handshake' do
+      let(:server) { TCPServer.new('127.0.0.1', 0) }
+      let(:session) do
+        Bunny.new(host: '127.0.0.1', port: server.addr[1], logger: Logger.new(IO::NULL))
+      end
+      let!(:acceptor) { Thread.new { loop { (@sockets ||= []) << server.accept } } }
+
+      after do
+        acceptor.kill
+        server.close
+      end
+
+      it 'stops the handshake at the publish limit, not at the read timeout of Bunny' do
+        started = now
+
+        expect { publisher.publish('message', routing_key: 'q') }.to raise_error(Timeout::Error)
+        expect(now - started).to be < limit * 1.5
+      end
+
+      it 'gives the transport its own timeouts back' do
+        expect { publisher.publish('message', routing_key: 'q') }.to raise_error(Timeout::Error)
+        expect(session.transport.connect_timeout).to eq(Bunny::Transport::DEFAULT_CONNECTION_TIMEOUT)
+        expect(session.transport.read_timeout).to eq(Bunny::Transport::DEFAULT_READ_TIMEOUT)
+      end
+    end
+
+    context 'when the broker refuses TCP connections' do
+      let(:session) do
+        port = TCPServer.open('127.0.0.1', 0) { |s| s.addr[1] }
+        Bunny.new(host: '127.0.0.1', port: port, network_recovery_interval: 0.05, logger: Logger.new(IO::NULL))
+      end
+
+      it 'raises Timeout::Error at the limit, not the last Bunny error' do
+        started = now
+
+        expect { publisher.publish('message', routing_key: 'q') }.to raise_error(Timeout::Error)
+        expect(now - started).to be < limit * 1.5
+      end
+
+      it 'does not open the connection again when the limit has passed' do
+        publisher.instance_variable_set(:@publish_deadline, now - 1)
+        expect(session).not_to receive(:start)
+
+        expect { publisher.send(:wait_until_connection_ready) }.to raise_error(Timeout::Error)
+      end
+    end
+  end
 end

@@ -54,6 +54,8 @@ describe 'Publisher when the broker refuses the connection', :rabbitmq do
       http_api.client.update_permissions_of(http_api.vhost, user, configure: '.*', write: '.*', read: '.*')
     end
 
+    # The read below uses another connection. Without a confirm, it can reach the queue before the message.
+    allow(publisher).to receive(:publisher_confirms?).and_return(true)
     publisher.publish('after', routing_key: queue_name)
     restore.join
 

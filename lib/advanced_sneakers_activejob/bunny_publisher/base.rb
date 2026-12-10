@@ -5,7 +5,8 @@
 # waits for Bunny to reopen a channel that a connection recovery closed (#wait_until_channel_recovered),
 # the publish lock is a Monitor, so that PublisherConfirms#publish_batch can call #publish while it
 # holds the lock, publish_connection can be a callable that builds the publisher's own connection, and
-# a publish call returns or raises in one time limit, which also covers the wait for the lock (#publish_time_left).
+# a publish call returns or raises Timeout::Error in one time limit, which also covers the wait for the lock
+# (#publish_time_left) and caps the connect and handshake waits of Bunny (#start_connection).
 
 module AdvancedSneakersActiveJob
   module BunnyPublisher
@@ -113,13 +114,42 @@ module AdvancedSneakersActiveJob
       # when Bunny stopped its recovery with a closed connection.
       def wait_until_connection_ready
         loop do
-          connection.start if should_start_connection? && !connection.recovering_from_network_failure?
+          if should_start_connection? && !connection.recovering_from_network_failure?
+            raise_publish_timeout if publish_deadline_passed?
+
+            start_connection
+          end
           return if connection_open? || !connection.automatically_recover?
 
-          raise Timeout::Error, "RabbitMQ connection did not recover in #{recovery_timeout * 2} seconds" if publish_deadline_passed?
+          raise_publish_timeout if publish_deadline_passed?
 
           sleep [0.01, publish_time_left].min
         end
+      end
+
+      # Bunny::Session#start waits up to its connect timeout and its read timeout (30 seconds each by
+      # default) for each step, so one start could run past the publish limit. Cap them at the time left.
+      # ponytail: caps each wait, not their sum, and only for the first host: when Bunny goes on to the
+      # next host, it makes a new transport with the configured timeouts.
+      def start_connection
+        transport = connection.transport
+        connect_timeout = transport.connect_timeout
+        read_timeout = transport.read_timeout
+        time_left = publish_time_left
+        started = false
+
+        transport.instance_variable_set(:@connect_timeout, [connect_timeout, time_left].compact.min)
+        transport.read_timeout = [read_timeout, time_left].compact.min
+        connection.start
+        started = true
+      ensure
+        transport&.instance_variable_set(:@connect_timeout, connect_timeout)
+        # After a successful start, Bunny has set the read timeout from the heartbeat.
+        transport.read_timeout = read_timeout if transport && !started
+      end
+
+      def raise_publish_timeout
+        raise Timeout::Error, "RabbitMQ connection did not recover in #{recovery_timeout * 2} seconds"
       end
 
       # Every wait and retry of one publish call shares this limit, so they cannot add up. The limit
@@ -192,7 +222,8 @@ module AdvancedSneakersActiveJob
         rescue *RETRIABLE_ERRORS => e
           # Not #connection_can_recover?: when Bunny gives up its recovery, #wait_until_connection_ready
           # opens the connection again.
-          raise if connection.nil? || !connection.automatically_recover? || publish_deadline_passed?
+          raise if connection.nil? || !connection.automatically_recover?
+          raise_publish_timeout if publish_deadline_passed?
 
           logger.warn { e.inspect }
           # Bunny::Session#start of #wait_until_connection_ready failed: pause as Bunny does between recovery attempts.
