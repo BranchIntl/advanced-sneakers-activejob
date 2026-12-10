@@ -1,8 +1,7 @@
 # frozen_string_literal: true
 
 # Vendored from bunny-publisher 0.2.0, Copyright (c) 2020 Rustam Sharshenov, MIT licence
-# (see LICENSE.txt in this directory). Changed: the module namespace, and at exit the publisher waits for every
-# returned message that the broker sent before the exit (#wait_for_unrouted_messages_processing).
+# (see LICENSE.txt in this directory). Changed: the module namespace.
 
 module AdvancedSneakersActiveJob
   module BunnyPublisher
@@ -153,29 +152,17 @@ module AdvancedSneakersActiveJob
         channel.deregister_queue(queue) # we are not going to work with this queue in this channel
       end
 
+      # TODO: introduce more reliable way to wait for handling of unrouted messages at exit
       def wait_for_unrouted_messages_processing(timeout:)
-        return if channel.nil?
+        sleep(0.05) # gives exchange some time to receive retuned message
 
-        Timeout.timeout(timeout) do
-          # The broker keeps frame order on a channel, so when this synchronous call returns,
-          # Bunny has already passed every basic.return of an earlier publish to #on_message_return.
-          # basic.qos has no effect on a channel that only publishes.
-          @mutex.synchronize { channel.basic_qos(1) if channel.open? }
+        return unless @unrouted_message_processing
 
-          # A returned message stays in the queue until its thread sets the flag, so one of the two
-          # conditions holds until the message is published again.
-          return if unrouted_messages_processed?
+        logger.warn { "Waiting up to #{timeout} seconds for unrouted messages handling" }
 
-          logger.warn { "Waiting up to #{timeout} seconds for unrouted messages handling" }
-
-          sleep 0.01 until unrouted_messages_processed?
-        end
-      rescue Timeout::Error, Bunny::Exception
+        Timeout.timeout(timeout) { sleep 0.01 while @unrouted_message_processing }
+      rescue Timeout::Error
         logger.warn { 'Some unrouted messages are lost on process exit!' }
-      end
-
-      def unrouted_messages_processed?
-        returned_messages.empty? && !@unrouted_message_processing
       end
 
       def ensure_can_create_queue!(name)
