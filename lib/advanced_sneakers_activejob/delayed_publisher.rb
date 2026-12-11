@@ -44,6 +44,17 @@ module AdvancedSneakersActiveJob
       channel.queue(queue_name, durable: true, arguments: queue_arguments)
     end
 
+    # Bunny records every declared queue and binding on the connection and declares them again on
+    # reconnect. No consumer uses delayed queues, so drop their records to stop expired queues from
+    # coming back. Records are per connection, so this must stay out of the shared republish path:
+    # there it would drop the records of the consumers' queues. Remove it with this publisher.
+    def setup_queue_for_republish
+      super
+
+      queue_name = delayed_queue_name(delay: delay)
+      channel.delete_recorded_queue_named(queue_name) if channel.respond_to?(:delete_recorded_queue_named)
+    end
+
     def delay
       message_options.dig(:headers, 'delay')
     end
