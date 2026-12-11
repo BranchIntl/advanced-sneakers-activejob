@@ -150,6 +150,9 @@ module AdvancedSneakersActiveJob
         end
 
         channel.deregister_queue(queue) # we are not going to work with this queue in this channel
+        # Bunny records every declared queue and binding on the connection and declares them
+        # again on reconnect. Drop the record so deleted queues do not come back.
+        channel.delete_recorded_queue_named(queue.name) if channel.respond_to?(:delete_recorded_queue_named)
       end
 
       # TODO: introduce more reliable way to wait for handling of unrouted messages at exit
