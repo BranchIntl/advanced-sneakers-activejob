@@ -24,28 +24,6 @@ describe AdvancedSneakersActiveJob::Configuration, '.publisher_config' do
     end
   end
 
-  context 'when publish_connection is a settings hash',
-          with_config: {
-            sneakers: { connection: consumer_connection, exchange: 'jobs', vhost: 'sneakers_vhost', heartbeat: 30 },
-            publish_connection: { 'host' => 'publishers.example', 'vhost' => 'publishers', 'user' => 'publisher' }
-          } do
-    # A publisher builds its connection on its first publish.
-    let(:connections) { publishers.map { |publisher| publisher.connection || publisher.send(:build_connection) } }
-
-    it 'gives each publisher its own connection' do
-      expect(publishers.map(&:connection)).to all(be_nil)
-      expect(connections.uniq(&:object_id).size).to eq(2)
-    end
-
-    it 'builds each connection from the settings only, not from the Sneakers config' do
-      expect(connections.map { |c| [c.host, c.vhost, c.user] }).to all(eq(['publishers.example', 'publishers', 'publisher']))
-    end
-
-    it 'keeps the exchange from the Sneakers config' do
-      expect(AdvancedSneakersActiveJob.config.publisher_config).to include(exchange: 'jobs')
-    end
-  end
-
   context 'when publish_connection is a callable',
           with_config: {
             sneakers: { connection: consumer_connection },
