@@ -194,6 +194,8 @@ describe AdvancedSneakersActiveJob::Publisher do
     after { connection.close }
 
     it 'keeps the recorded queue and bindings of the consumer' do
+      skip 'Bunny < 3 does not record topology on the connection' unless connection.respond_to?(:topology_registry)
+
       publisher.publish('payload', routing_key: 'orders')
 
       # The republish runs on a background thread and publishes only after the queue setup is done.

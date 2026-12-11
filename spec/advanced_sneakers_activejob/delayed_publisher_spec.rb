@@ -15,6 +15,8 @@ describe AdvancedSneakersActiveJob::DelayedPublisher, :rabbitmq do
   after { connection.close }
 
   it 'does not keep the delayed queue in the connection topology after publish' do
+    skip 'Bunny < 3 does not record topology on the connection' unless connection.respond_to?(:topology_registry)
+
     publisher.publish('payload', routing_key: 'orders', headers: { 'delay' => 300 })
 
     # The republish runs on a background thread and publishes only after the queue setup is done.
