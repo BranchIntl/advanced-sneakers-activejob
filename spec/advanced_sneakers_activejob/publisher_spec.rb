@@ -166,6 +166,45 @@ describe AdvancedSneakersActiveJob::Publisher do
     end
   end
 
+  describe 'unrouted republish on the connection the consumers use', :rabbitmq do
+    let(:connection) { Bunny.new(ENV.fetch('RABBITMQ_URL'), logger: Logger.new(IO::NULL)).start }
+    let(:registry) { connection.topology_registry }
+
+    let(:publisher) do
+      described_class.new(
+        exchange: 'activejob',
+        exchange_options: { type: 'direct', durable: true },
+        queue_options: { durable: true },
+        connection: connection
+      )
+    end
+
+    before do
+      allow(publisher).to receive(:logger).and_return(Logger.new(IO::NULL))
+      allow(AdvancedSneakersActiveJob.config).to receive(:handle_unrouted_messages).and_return(true)
+
+      # A consumer on the same connection has declared its queue, bound only to delay.delivery.x,
+      # so an immediate publish to it is unrouted and goes through the republish path.
+      consumer_channel = connection.create_channel
+      consumer_channel.direct('activejob', durable: true)
+      consumer_channel.topic(delivery_exchange_name, durable: true)
+      consumer_channel.queue('orders', durable: true).bind(delivery_exchange_name, routing_key: '#.orders')
+    end
+
+    after { connection.close }
+
+    it 'keeps the recorded queue and bindings of the consumer' do
+      publisher.publish('payload', routing_key: 'orders')
+
+      # The republish runs on a background thread and publishes only after the queue setup is done.
+      Timeout.timeout(5) { sleep 0.05 until rabbitmq_messages('orders').any? }
+
+      expect(registry.queues).to have_key('orders')
+      expect(registry.queue_bindings.map { |b| [b.source, b.destination, b.routing_key] })
+        .to include([delivery_exchange_name, 'orders', '#.orders'])
+    end
+  end
+
   describe 'unrouted immediate publish when the user may not configure delay.delivery.x', :rabbitmq do
     let(:http) { RabbitmqHelpers.http_api }
     let(:limited_user) { 'asaj_limited' }
