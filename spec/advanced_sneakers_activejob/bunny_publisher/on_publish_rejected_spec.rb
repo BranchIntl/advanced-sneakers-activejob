@@ -230,29 +230,32 @@ describe AdvancedSneakersActiveJob::BunnyPublisher::Base, 'config.on_publish_rej
       end
     end
 
-    it 'writes the error to STDERR and publishes the next message' do
+    it 'logs the error and publishes the next message' do
       close_channel(exchanges[0], after: 1, reason: size_reason)
-      warnings = Queue.new
-      allow(publisher).to receive(:warn) { |text| warnings << text }
+      errors = Queue.new
+      logger = instance_double(Logger)
+      allow(logger).to receive(:error) { |&text| errors << text.call }
+      allow(connection).to receive(:logger).and_return(logger)
 
       publisher.publish(large_message)
       publisher.publish('next')
 
-      expect(Timeout.timeout(5) { warnings.pop }).to include('on_publish_rejected raised RuntimeError: tracker is down')
+      expect(Timeout.timeout(5) { errors.pop }).to include('on_publish_rejected raised RuntimeError: tracker is down')
       expect(exchanges[1]).to have_received(:publish).once.with('next', anything)
     end
   end
 
   context 'when the process cannot start a thread' do
-    it 'writes the reason to STDERR and publishes the next message' do
+    it 'logs the reason and publishes the next message' do
       close_channel(exchanges[0], after: 1, reason: size_reason)
-      allow(publisher).to receive(:warn)
+      log = StringIO.new
+      allow(connection).to receive(:logger).and_return(Logger.new(log))
       publisher.publish(large_message)
 
       allow(Thread).to receive(:new).and_raise(ThreadError, "can't create Thread: Resource temporarily unavailable")
       publisher.publish('next')
 
-      expect(publisher).to have_received(:warn).with(a_string_including('was not called', size_reason, "can't create Thread"))
+      expect(log.string).to include('ERROR', 'was not called', size_reason, "can't create Thread")
       expect(exchanges[1]).to have_received(:publish).once.with('next', anything)
     end
   end

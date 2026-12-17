@@ -160,10 +160,10 @@ module AdvancedSneakersActiveJob
         Thread.new do
           callable.call(reason: reason, reply_code: reply_code, job_class: job_class, queue_name: queue_name)
         rescue StandardError => e
-          warn "AdvancedSneakersActiveJob: on_publish_rejected raised #{e.class}: #{e.message}"
+          logger.error { "AdvancedSneakersActiveJob: on_publish_rejected raised #{e.class}: #{e.message}" }
         end
       rescue ThreadError => e # the process is at its thread limit
-        warn "AdvancedSneakersActiveJob: on_publish_rejected was not called for #{reason}: #{e.message}"
+        logger.error { "AdvancedSneakersActiveJob: on_publish_rejected was not called for #{reason}: #{e.message}" }
       end
 
       # Only a size rejection identifies the message. The first match is the one that closed the channel.

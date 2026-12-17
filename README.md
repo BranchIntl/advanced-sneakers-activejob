@@ -140,7 +140,7 @@ Set `on_publish_rejected` to get the reason from the broker:
 
 ```ruby
 AdvancedSneakersActiveJob.configure do |config|
-  config.on_publish_rejected = lambda do |reason:, reply_code:, job_class:, queue_name:|
+  config.on_publish_rejected = lambda do |reason:, reply_code:, job_class:, queue_name:, **|
     Rails.logger.error("RabbitMQ rejected a publish: #{reason} (#{reply_code}), job #{job_class}, queue #{queue_name}")
   end
 end
@@ -160,11 +160,13 @@ Read these points before you use it:
 - **It runs one time for each closed channel, not for each lost message.** The broker also drops the messages that came after the rejected one on the same channel. With publisher confirms, each attempt for a rejected message can close a channel and make one call.
 - **A reason other than the message size can come without a lost job**, for example after a failed exchange declaration.
 - **The time of the call depends on the Bunny version.** With Bunny 3.6, the call for a size rejection comes at once. With Bunny 2.24, it comes on the next publish of the same publisher. For other reasons, it comes on the next publish with all Bunny versions. If there is no next publish, there is no call.
-- **The callable runs on its own thread**, so it does not block publishes. An error in it goes to STDERR and does not stop a publish. A process that exits at once can end before the callable does.
+- **The callable runs on its own thread**, so it does not block publishes. The publisher logs an error in it, and the error does not stop a publish. A process that exits at once can end before the callable does.
 - **The callable must be thread-safe.** Each call has its own thread, so calls can run at the same time.
 - **Give the callable its own timeout** if it uses the network. The gem does not stop a callable that does not return, so each call can leave one more thread.
 - **The gem rescues only `StandardError` from the callable.** With `Thread.abort_on_exception = true`, any other error goes to the main thread.
-- **If the process cannot start a thread**, the gem does not run the callable. It writes the reason to STDERR, and the publish continues.
+- **If the process cannot start a thread**, the gem does not run the callable. It logs the reason, and the publish continues.
+- **Accept other keywords with `**`**, as in the example. A later version can add a keyword, and a callable without `**` then raises an `ArgumentError`.
+- **Do not set `on_error` on the channel of a publisher.** Bunny keeps only one `on_error` callback for each channel, so yours replaces the one from the gem, and the gem can miss rejections.
 
 ## Leveled delayed delivery: parking unroutable messages
 
@@ -339,7 +341,7 @@ AdvancedSneakersActiveJob.configure do |config|
 
   # Called when the broker closes a publish channel with an error, for example for a message over its size limit.
   # Default: nil. See "Rejected publishes".
-  config.on_publish_rejected = ->(reason:, reply_code:, job_class:, queue_name:) { MyErrorTracker.notify(reason) }
+  config.on_publish_rejected = ->(reason:, reply_code:, job_class:, queue_name:, **) { MyErrorTracker.notify(reason) }
 end
 ```
 
