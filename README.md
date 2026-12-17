@@ -156,11 +156,15 @@ end
 Read these points before you use it:
 
 - **It only reports the loss.** It does not publish the job again, and the caller gets no error. To get an error, use [publisher confirms](#publisher-confirms).
-- **The gem finds the job by its message size**, in the last 50 publishes on the channel. If it does not find the job, `job_class` and `queue_name` are `nil`.
+- **The gem finds the job by its message size.** For each channel it remembers 50 publishes, and it forgets the smallest messages first. If it does not find the job, `job_class` and `queue_name` are `nil`.
 - **It runs one time for each closed channel, not for each lost message.** The broker also drops the messages that came after the rejected one on the same channel. With publisher confirms, each attempt for a rejected message can close a channel and make one call.
 - **A reason other than the message size can come without a lost job**, for example after a failed exchange declaration.
 - **The time of the call depends on the Bunny version.** With Bunny 3.6, the call for a size rejection comes at once. With Bunny 2.24, it comes on the next publish of the same publisher. For other reasons, it comes on the next publish with all Bunny versions. If there is no next publish, there is no call.
 - **The callable runs on its own thread**, so it does not block publishes. An error in it goes to STDERR and does not stop a publish. A process that exits at once can end before the callable does.
+- **The callable must be thread-safe.** Each call has its own thread, so calls can run at the same time.
+- **Give the callable its own timeout** if it uses the network. The gem does not stop a callable that does not return, so each call can leave one more thread.
+- **The gem rescues only `StandardError` from the callable.** With `Thread.abort_on_exception = true`, any other error goes to the main thread.
+- **If the process cannot start a thread**, the gem does not run the callable. It writes the reason to STDERR, and the publish continues.
 
 ## Leveled delayed delivery: parking unroutable messages
 

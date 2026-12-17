@@ -116,6 +116,27 @@ describe AdvancedSneakersActiveJob::BunnyPublisher::Base, 'config.on_publish_rej
     end
   end
 
+  context 'when more publishes follow the rejected one than the publisher remembers' do
+    let(:limit) { described_class::RECENT_PUBLISHES_LIMIT }
+
+    it 'names the rejected job when the later messages are smaller' do
+      publisher.publish(large_message)
+      (limit * 2).times { publisher.publish(small_message) }
+      call_on_error(0, size_reason)
+
+      expect(next_call).to include(job_class: 'LargeJob', queue_name: 'mailers')
+      expect(publisher.instance_variable_get(:@recent_publishes).size).to eq(limit)
+    end
+
+    it 'names the first job when the later messages have the same size' do
+      publisher.publish(large_message)
+      (limit * 2).times { publisher.publish(large_message.sub('LargeJob', 'OtherJob')) }
+      call_on_error(0, size_reason)
+
+      expect(next_call).to include(job_class: 'LargeJob')
+    end
+  end
+
   it 'leaves job_class and queue_name nil when the reason is not the message size' do
     reason = "NOT_FOUND - no exchange 'activejob' in vhost '/'"
     close_channel(exchanges[0], after: 1, reason: reason)
@@ -218,6 +239,20 @@ describe AdvancedSneakersActiveJob::BunnyPublisher::Base, 'config.on_publish_rej
       publisher.publish('next')
 
       expect(Timeout.timeout(5) { warnings.pop }).to include('on_publish_rejected raised RuntimeError: tracker is down')
+      expect(exchanges[1]).to have_received(:publish).once.with('next', anything)
+    end
+  end
+
+  context 'when the process cannot start a thread' do
+    it 'writes the reason to STDERR and publishes the next message' do
+      close_channel(exchanges[0], after: 1, reason: size_reason)
+      allow(publisher).to receive(:warn)
+      publisher.publish(large_message)
+
+      allow(Thread).to receive(:new).and_raise(ThreadError, "can't create Thread: Resource temporarily unavailable")
+      publisher.publish('next')
+
+      expect(publisher).to have_received(:warn).with(a_string_including('was not called', size_reason, "can't create Thread"))
       expect(exchanges[1]).to have_received(:publish).once.with('next', anything)
     end
   end

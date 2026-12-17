@@ -119,8 +119,15 @@ module AdvancedSneakersActiveJob
       def remember_publish(message)
         return if AdvancedSneakersActiveJob.config.on_publish_rejected.nil?
 
-        @recent_publishes.shift if @recent_publishes.size >= RECENT_PUBLISHES_LIMIT
         @recent_publishes << { bytes: message.bytesize, header: message.byteslice(0, JOB_HEADER_BYTES) }
+        forget_smallest_publish if @recent_publishes.size > RECENT_PUBLISHES_LIMIT
+      end
+
+      # A message over the size limit is larger than all accepted ones, so it stays in the list however
+      # many publishes follow it. Of equal sizes the newest goes, because the first one closed the channel.
+      def forget_smallest_publish
+        index = @recent_publishes.each_index.min_by { |i| [@recent_publishes[i][:bytes], -i] }
+        @recent_publishes.delete_at(index)
       end
 
       # Bunny gives the reason of a channel close in one of two places. Bunny 3.6 passes a size rejection
@@ -155,6 +162,8 @@ module AdvancedSneakersActiveJob
         rescue StandardError => e
           warn "AdvancedSneakersActiveJob: on_publish_rejected raised #{e.class}: #{e.message}"
         end
+      rescue ThreadError => e # the process is at its thread limit
+        warn "AdvancedSneakersActiveJob: on_publish_rejected was not called for #{reason}: #{e.message}"
       end
 
       # Only a size rejection identifies the message. The first match is the one that closed the channel.
