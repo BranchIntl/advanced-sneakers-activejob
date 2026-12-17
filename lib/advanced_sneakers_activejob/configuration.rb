@@ -30,7 +30,10 @@ module AdvancedSneakersActiveJob
       publisher_confirms: false,
       # How many times one message is published when its confirm fails. Then
       # AdvancedSneakersActiveJob::PublishNotConfirmed is raised.
-      publisher_confirm_attempts: 3
+      publisher_confirm_attempts: 3,
+      # Called when the broker closes a publish channel with an error, for example for a message over
+      # its size limit. Accepts a callable with the keywords reason, reply_code, job_class, queue_name.
+      on_publish_rejected: nil
     }.freeze
 
     attr_reader :config
