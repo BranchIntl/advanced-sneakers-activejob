@@ -14,7 +14,8 @@ describe AdvancedSneakersActiveJob::Configuration do
       delayed_delivery_levels: 20,
       publish_connection: nil,
       publisher_confirms: false,
-      publisher_confirm_attempts: 3
+      publisher_confirm_attempts: 3,
+      on_publish_rejected: nil
     )
     expect(configuration.delay_proc.call(Time.now.to_f + 10)).to eq(10)
     expect(configuration.retry_delay_proc.call(3)).to eq(AdvancedSneakersActiveJob::EXPONENTIAL_BACKOFF[3])

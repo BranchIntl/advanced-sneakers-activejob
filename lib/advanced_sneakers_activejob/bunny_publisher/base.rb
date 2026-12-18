@@ -4,7 +4,8 @@
 # (see LICENSE.txt in this directory). Changed: the module namespace, #with_errors_handling
 # waits for Bunny to reopen a channel that a connection recovery closed (#wait_until_channel_recovered),
 # the publish lock is a Monitor, so that PublisherConfirms#publish_batch can call #publish while it
-# holds the lock, and publish_connection can be a callable that builds the publisher's own connection.
+# holds the lock, publish_connection can be a callable that builds the publisher's own connection, and
+# config.on_publish_rejected gets the broker's reason when the broker closes the publish channel.
 
 module AdvancedSneakersActiveJob
   module BunnyPublisher
@@ -20,6 +21,19 @@ module AdvancedSneakersActiveJob
         Bunny::ConnectionLevelException,
         Timeout::Error # can be raised by Bunny::Channel#with_continuation_timeout
       ].freeze
+
+      # RabbitMQ starts the reason of a channel error with its AMQP name. Bunny::ChannelAlreadyClosed
+      # carries only the reason, not the code.
+      CHANNEL_ERROR_CODES = {
+        'ACCESS_REFUSED' => 403,
+        'NOT_FOUND' => 404,
+        'RESOURCE_LOCKED' => 405,
+        'PRECONDITION_FAILED' => 406
+      }.freeze
+
+      RECENT_PUBLISHES_LIMIT = 50
+      # ActiveJob serializes the job class and the queue name ahead of the arguments.
+      JOB_HEADER_BYTES = 400
 
       attr_reader :connection, :channel, :exchange
 
@@ -50,6 +64,7 @@ module AdvancedSneakersActiveJob
           run_callbacks(:publish) do
             with_errors_handling do
               ensure_connection!
+              remember_publish(message)
               exchange.publish(message, message_options.dup) # Bunny modifies message options
             end
           end
@@ -77,14 +92,87 @@ module AdvancedSneakersActiveJob
 
         wait_until_connection_ready
 
-        @channel ||= connection.create_channel
+        @channel ||= open_channel
         @exchange ||= build_exchange
       end
 
       def reset_exchange!
         ensure_connection!
-        @channel = connection.create_channel
+        @channel = open_channel
         @exchange = build_exchange
+      end
+
+      # Each channel gets its own list of recent publishes, so that a late on_error call cannot match
+      # a message that went to a newer channel.
+      def open_channel
+        publishes = @recent_publishes = []
+
+        connection.create_channel.tap do |new_channel|
+          new_channel.on_error do |_channel, close|
+            notify_publish_rejected(reason: close.reply_text, reply_code: close.reply_code, publishes: publishes)
+          end
+        end
+      end
+
+      # Runs before the publish, because on_error can run on another thread before the publish returns.
+      # Keeps the start of the message only: messages can be large.
+      def remember_publish(message)
+        return if AdvancedSneakersActiveJob.config.on_publish_rejected.nil?
+
+        @recent_publishes << { bytes: message.bytesize, header: message.byteslice(0, JOB_HEADER_BYTES) }
+        forget_smallest_publish if @recent_publishes.size > RECENT_PUBLISHES_LIMIT
+      end
+
+      # A message over the size limit is larger than all accepted ones, so it stays in the list however
+      # many publishes follow it. Of equal sizes the newest goes, because the first one closed the channel.
+      def forget_smallest_publish
+        index = @recent_publishes.each_index.min_by { |i| [@recent_publishes[i][:bytes], -i] }
+        @recent_publishes.delete_at(index)
+      end
+
+      # Bunny gives the reason of a channel close in one of two places. Bunny 3.6 passes a size rejection
+      # to on_error and leaves it out of this error. It puts all other reasons in this error, and
+      # Bunny 2.24 puts the size rejection here too.
+      def report_closed_channel(error)
+        return if @reported_channel.equal?(channel)
+
+        reason = error.message[/server-reported channel error: (.+)/m, 1]
+        return if reason.nil?
+
+        @reported_channel = channel
+        notify_publish_rejected(
+          reason: reason,
+          reply_code: CHANNEL_ERROR_CODES[reason[/\A[A-Z_]+/]],
+          publishes: @recent_publishes
+        )
+      end
+
+      # The callable runs on its own thread: the caller can hold the publish lock, or can be the reader
+      # thread of the connection (on_error before Bunny 3.1).
+      def notify_publish_rejected(reason:, reply_code:, publishes:)
+        callable = AdvancedSneakersActiveJob.config.on_publish_rejected
+        return if callable.nil?
+
+        header = rejected_job_header(reason, publishes)
+        job_class = header && header[/"job_class":"([^"]+)"/, 1]
+        queue_name = header && header[/"queue_name":"([^"]+)"/, 1]
+
+        Thread.new do
+          callable.call(reason: reason, reply_code: reply_code, job_class: job_class, queue_name: queue_name)
+        rescue StandardError => e
+          logger.error { "AdvancedSneakersActiveJob: on_publish_rejected raised #{e.class}: #{e.message}" }
+        end
+      rescue ThreadError => e # the process is at its thread limit
+        logger.error { "AdvancedSneakersActiveJob: on_publish_rejected was not called for #{reason}: #{e.message}" }
+      end
+
+      # Only a size rejection identifies the message. The first match is the one that closed the channel.
+      def rejected_job_header(reason, publishes)
+        bytes = reason[/message size (\d+)/, 1]&.to_i
+        return if bytes.nil?
+
+        publish = publishes.dup.find { |recent| recent[:bytes] == bytes }
+        publish && publish[:header].dup.force_encoding(Encoding::UTF_8).scrub
       end
 
       def wait_until_connection_ready
@@ -142,7 +230,8 @@ module AdvancedSneakersActiveJob
 
       def with_errors_handling
         yield
-      rescue Bunny::ChannelAlreadyClosed
+      rescue Bunny::ChannelAlreadyClosed => e
+        report_closed_channel(e)
         retry if wait_until_channel_recovered
 
         reset_exchange!

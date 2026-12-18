@@ -132,6 +132,42 @@ Before you turn on publisher confirms, read these points:
 - **The background republish of an unrouted message** (see [Unrouted messages](#unrouted-messages)) also waits for a confirm. If its confirm fails after all attempts, the publisher logs an error. It cannot raise the error to the caller.
 - **Consumer-side retries** (`AdvancedSneakersActiveJob::Handler`) do not use publisher confirms.
 
+## Rejected publishes
+
+RabbitMQ rejects a message by closing the channel, for example when the message is over the broker's `max_message_size`. Without publisher confirms, `perform_later` has already returned at that moment. The publisher opens a new channel for the next message, and the rejected job is lost with no error.
+
+Set `on_publish_rejected` to get the reason from the broker:
+
+```ruby
+AdvancedSneakersActiveJob.configure do |config|
+  config.on_publish_rejected = lambda do |reason:, reply_code:, job_class:, queue_name:, **|
+    Rails.logger.error("RabbitMQ rejected a publish: #{reason} (#{reply_code}), job #{job_class}, queue #{queue_name}")
+  end
+end
+```
+
+| Keyword | Value |
+|---|---|
+| `reason` | The text from the broker, for example `PRECONDITION_FAILED - message size 600000 is larger than configured max size 524288` |
+| `reply_code` | The AMQP code: 403, 404, 405 or 406. `nil` if the code is not known |
+| `job_class` | The class name of the rejected job, as a String. `nil` when the reason is not the message size |
+| `queue_name` | The queue name of the rejected job. `nil` when the reason is not the message size |
+
+Read these points before you use it:
+
+- **It only reports the loss.** It does not publish the job again, and the caller gets no error. To get an error, use [publisher confirms](#publisher-confirms).
+- **The gem finds the job by its message size.** For each channel it remembers 50 publishes, and it forgets the smallest messages first. If it does not find the job, `job_class` and `queue_name` are `nil`.
+- **It runs one time for each closed channel, not for each lost message.** The broker also drops the messages that came after the rejected one on the same channel. With publisher confirms, each attempt for a rejected message can close a channel and make one call.
+- **A reason other than the message size can come without a lost job**, for example after a failed exchange declaration.
+- **The time of the call depends on the Bunny version.** With Bunny 3.6, the call for a size rejection comes at once. With Bunny 2.24, it comes on the next publish of the same publisher. For other reasons, it comes on the next publish with all Bunny versions. If there is no next publish, there is no call.
+- **The callable runs on its own thread**, so it does not block publishes. The publisher logs an error in it, and the error does not stop a publish. A process that exits at once can end before the callable does.
+- **The callable must be thread-safe.** Each call has its own thread, so calls can run at the same time.
+- **Give the callable its own timeout** if it uses the network. The gem does not stop a callable that does not return, so each call can leave one more thread.
+- **The gem rescues only `StandardError` from the callable.** With `Thread.abort_on_exception = true`, any other error goes to the main thread.
+- **If the process cannot start a thread**, the gem does not run the callable. It logs the reason, and the publish continues.
+- **Accept other keywords with `**`**, as in the example. A later version can add a keyword, and a callable without `**` then raises an `ArgumentError`.
+- **Do not set `on_error` on the channel of a publisher.** Bunny keeps only one `on_error` callback for each channel, so yours replaces the one from the gem, and the gem can miss rejections.
+
 ## Leveled delayed delivery: parking unroutable messages
 
 Host setup for leveled delivery is exactly two steps: call `AdvancedSneakersActiveJob.leveled_delayed_publisher.declare_topology!(channel)` once at boot, and attach the alternate-exchange policy shown below. Worker-queue bindings need no manual wiring — consumers bind at subscribe, and queues auto-created by the mandatory republish flow are bound at creation.
@@ -302,6 +338,10 @@ AdvancedSneakersActiveJob.configure do |config|
 
   # Number of publishes for one message when its confirm fails. Then AdvancedSneakersActiveJob::PublishNotConfirmed is raised.
   config.publisher_confirm_attempts = 3
+
+  # Called when the broker closes a publish channel with an error, for example for a message over its size limit.
+  # Default: nil. See "Rejected publishes".
+  config.on_publish_rejected = ->(reason:, reply_code:, job_class:, queue_name:, **) { MyErrorTracker.notify(reason) }
 end
 ```
 
